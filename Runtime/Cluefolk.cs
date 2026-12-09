@@ -19,12 +19,18 @@ public sealed class CluefolkOptions {
   public string LogoResource;
 }
 
+/// <summary>Support runs in Android and iOS players. In the Editor and on
+/// other platforms (desktop players included) the API does not throw for the
+/// missing native SDK: Initialize logs once and reports ready, other calls log
+/// once and do nothing, and GetUnreadCountAsync returns 0. Argument and
+/// call-order checks are the same everywhere.</summary>
 public static class Cluefolk {
-  public const int BridgeProtocolVersion = 2;
+  public const int BridgeProtocolVersion = 3;
   /// <summary>The package version; Android builds use the native SDK of the same version.</summary>
-  public const string Version = "0.3.2";
+  public const string Version = "0.4.0";
   /// <summary>Native events as (type, JSON payload): ready, opened, closed,
-  /// unreadChanged, conversationCreated, conversationStatusChanged,
+  /// unreadChanged, conversationCreated, conversationStatusChanged
+  /// ({"conversationId":"...","status":"new|active|awaiting_confirmation|resolved"}),
   /// messageSent, error. An error payload is {"code":"..."}.</summary>
   public static event Action<string, string> Event = delegate {};
   private static readonly Dictionary<string, TaskCompletionSource<string>>
@@ -56,18 +62,20 @@ public static class Cluefolk {
     Android("initialize", options.ProjectId, options.ApiUrl, options.LogoResource ?? "",
             dispatcher.name);
 #else
-    UnityEngine.Object.Destroy(dispatcher);
-    throw new PlatformNotSupportedException(
-        "Cluefolk support is available in iOS and Android players.");
+    // No native SDK: the dispatcher reports ready on its first frame, after
+    // Initialize returns, as a device does once credentials are loaded.
+    Debug.Log("Cluefolk runs in Android and iOS players. Here the API does " +
+              "nothing and the support screen does not open; build to a " +
+              "device or simulator.");
 #endif
-#if (UNITY_IOS || UNITY_ANDROID) && !UNITY_EDITOR
     initializationStarted = true;
-#endif
   }
   /// <summary>Optional. Support works anonymously without a game identity.
-  /// The provider returns a fresh identity JWT from the game backend; if it
-  /// throws or returns an empty token, the player stays anonymous and Event
-  /// reports error code IDENTITY_UNAVAILABLE. Passing null removes it.</summary>
+  /// When support opens while the player is anonymous, the SDK asks the
+  /// provider once for a fresh identity JWT from the game backend and links
+  /// the account; if it throws, returns an empty token or takes longer than
+  /// 15 seconds, the player stays anonymous and Event reports error code
+  /// IDENTITY_UNAVAILABLE. Passing null removes it.</summary>
   public static void SetIdentityTokenProvider(Func<Task<string>> provider) {
     Check(requireReady: false);
     CancelIdentityRequest();
@@ -78,10 +86,15 @@ public static class Cluefolk {
     NativeSetIdentityProvider(provider != null ? 1 : 0);
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("setIdentityProvider", provider != null);
+#else
+    Unsupported(nameof(SetIdentityTokenProvider));
 #endif
   }
   /// <summary>Optional. Links support to the game account after game login;
-  /// the server merges this install's anonymous conversations into it.</summary>
+  /// the server merges this install's anonymous conversations into it unless
+  /// SetPlayerId named another player. Completes at once when the player is
+  /// already verified as the same account; a failure keeps the current
+  /// session.</summary>
   public static async Task LoginWithIdentityAsync(string identityJwt) {
     Check();
     if (string.IsNullOrWhiteSpace(identityJwt))
@@ -89,20 +102,47 @@ public static class Cluefolk {
           "An identity JWT from game login is required.");
     CancelPending();
     CancelIdentityRequest();
-    await Request(id => {
 #if UNITY_IOS && !UNITY_EDITOR
-      NativeLogin(identityJwt, id);
+    await Request(id => NativeLogin(identityJwt, id));
 #elif UNITY_ANDROID && !UNITY_EDITOR
-      Android("login", identityJwt, id);
+    await Request(id => Android("login", identityJwt, id));
+#else
+    Unsupported(nameof(LoginWithIdentityAsync));
+    await Task.CompletedTask;
 #endif
-    });
   }
+  /// <summary>Opens the support home screen.</summary>
   public static void Open() {
     Check();
 #if UNITY_IOS && !UNITY_EDITOR
     NativeOpen();
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("open");
+#else
+    Unsupported(nameof(Open));
+#endif
+  }
+  /// <summary>Opens the player's chat: the active conversation, or a new
+  /// message when there is none. category, a conversation category key of
+  /// the project, preselects the category of a new conversation and is
+  /// ignored while one is active. message (up to 2000 characters) prefills
+  /// the composer when it is empty. null or "" means none.</summary>
+  public static void OpenChat(string category = null, string message = null) {
+    Check();
+    category = category ?? "";
+    message = message ?? "";
+    if (category.Length > 0 && !AppearanceValidation.IsCategoryKey(category))
+      throw new ArgumentException("The category must be a conversation category key.",
+                                  nameof(category));
+    if (message.Length > 2000)
+      throw new ArgumentException("The message is limited to 2000 characters.",
+                                  nameof(message));
+#if UNITY_IOS && !UNITY_EDITOR
+    NativeOpenChat(category, message);
+#elif UNITY_ANDROID && !UNITY_EDITOR
+    Android("openChat", category, message);
+#else
+    Unsupported(nameof(OpenChat));
 #endif
   }
   public static void SetLanguage(string language) {
@@ -114,6 +154,8 @@ public static class Cluefolk {
     NativeLanguage(language);
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("language", language);
+#else
+    Unsupported(nameof(SetLanguage));
 #endif
   }
   /// <summary>Optional. The game's own player ID (for example its user ID).
@@ -128,8 +170,14 @@ public static class Cluefolk {
     NativeSetPlayerId(playerId ?? "");
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("playerId", playerId ?? "");
+#else
+    Unsupported(nameof(SetPlayerId));
 #endif
   }
+  /// <summary>Passes a push notification's data. A Cluefolk notification
+  /// updates the unread count; with opened (the player tapped it) it also
+  /// opens the chat. Returns false for notifications that are not from
+  /// Cluefolk, and always where there is no native SDK.</summary>
   public static bool HandlePush(Dictionary<string, string> data, bool opened = false) {
     Check(requireReady: false);
     if (data == null) throw new ArgumentNullException(nameof(data));
@@ -140,18 +188,9 @@ public static class Cluefolk {
     using (var bridge = new AndroidJavaClass("com.cluefolk.sdk.UnityBridge"))
       return bridge.CallStatic<bool>("handlePush", json, opened);
 #else
-    GC.KeepAlive(json); GC.KeepAlive(opened); return false;
-#endif
-  }
-  /// <summary>Opens a conversation by id. An empty id opens the player's
-  /// current chat; the first message there starts a conversation.</summary>
-  public static void OpenConversation(string conversationId = "") {
-    Check();
-    if (conversationId == null || conversationId.Length > 128) throw new ArgumentException("Invalid support destination.");
-#if UNITY_IOS && !UNITY_EDITOR
-    NativeOpenConversation(conversationId);
-#elif UNITY_ANDROID && !UNITY_EDITOR
-    Android("openConversation", conversationId);
+    GC.KeepAlive(json); GC.KeepAlive(opened);
+    Unsupported(nameof(HandlePush));
+    return false;
 #endif
   }
   public static void Close() {
@@ -160,6 +199,8 @@ public static class Cluefolk {
     NativeClose();
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("close");
+#else
+    Unsupported(nameof(Close));
 #endif
   }
   public static void Logout() {
@@ -170,6 +211,8 @@ public static class Cluefolk {
     NativeLogout();
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("logout");
+#else
+    Unsupported(nameof(Logout));
 #endif
   }
   /// <summary>The widget theme built with Appearance.Builder, usually from the
@@ -194,6 +237,7 @@ public static class Cluefolk {
 #else
     GC.KeepAlive(baseJson);
     GC.KeepAlive(overrides);
+    Unsupported(nameof(SetAppearance));
 #endif
   }
   public static void
@@ -206,6 +250,7 @@ public static class Cluefolk {
     Android("context", json);
 #else
     GC.KeepAlive(json);
+    Unsupported(nameof(SetConversationContext));
 #endif
   }
   public static void SetAttributes(Dictionary<string, object> attributes) {
@@ -219,6 +264,7 @@ public static class Cluefolk {
     Android("attributes", json);
 #else
     GC.KeepAlive(json);
+    Unsupported(nameof(SetAttributes));
 #endif
   }
   public static void UnsetAttributes(string[] keys) {
@@ -229,18 +275,22 @@ public static class Cluefolk {
     NativeUnset(Json(keys));
 #elif UNITY_ANDROID && !UNITY_EDITOR
     Android("unset", (object)keys);
+#else
+    Unsupported(nameof(UnsetAttributes));
 #endif
   }
   public static async Task<int> GetUnreadCountAsync() {
     Check();
-    var result = await Request(id => {
 #if UNITY_IOS && !UNITY_EDITOR
-      NativeUnread(id);
+    return JsonUtility.FromJson<Unread>(
+        await Request(id => NativeUnread(id))).count;
 #elif UNITY_ANDROID && !UNITY_EDITOR
-      Android("unread", id);
+    return JsonUtility.FromJson<Unread>(
+        await Request(id => Android("unread", id))).count;
+#else
+    Unsupported(nameof(GetUnreadCountAsync));
+    return await Task.FromResult(0);
 #endif
-    });
-    return JsonUtility.FromJson<Unread>(result).count;
   }
   private static async Task<string> Request(Action<string> send) {
     var id = Guid.NewGuid().ToString();
@@ -305,9 +355,10 @@ public static class Cluefolk {
       error = "IDENTITY_PROVIDER_FAILED";
     }
     if (identityGeneration != expected || cancellation.IsCancellationRequested) {
-      // Complete stale native bridge requests with no credential. Android uses
-      // completion to evict its request callback; the native account-generation
-      // guard prevents this error from affecting a new session.
+      // Complete stale native bridge requests with no credential. The bridges
+      // use completion to evict their request callback; the native
+      // account-generation guard prevents this error from affecting a new
+      // session.
       token = "";
       error = "IDENTITY_PROVIDER_FAILED";
     }
@@ -327,10 +378,38 @@ public static class Cluefolk {
     previous.Cancel();
     previous.Dispose();
   }
+#if !(UNITY_IOS || UNITY_ANDROID) || UNITY_EDITOR
+  private static readonly HashSet<string> Logged = new HashSet<string>();
+  private static void Unsupported(string call) {
+    if (Logged.Add(call))
+      Debug.Log("Cluefolk." + call + " does nothing here; support runs in " +
+                "Android and iOS players.");
+  }
+  // Called by the dispatcher on its first frame.
+  internal static void ReportStubReady() {
+    if (!initializationStarted || IsReady)
+      return;
+    IsReady = true;
+    Event("ready", "{}");
+  }
+#endif
+#if UNITY_EDITOR
+  // With domain reload off (Enter Play Mode Options) static state outlives a
+  // play session; each one starts uninitialized.
+  [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+  private static void ResetForPlayMode() {
+    Event = delegate {};
+    CancelPending();
+    CancelIdentityRequest();
+    identityProvider = null;
+    initializationStarted = false;
+    IsReady = false;
+    Logged.Clear();
+  }
+#endif
   private static void Check(bool requireReady = true) {
     if (!initializationStarted)
-      throw new InvalidOperationException(
-          "Initialize Cluefolk in a supported player first.");
+      throw new InvalidOperationException("Call Cluefolk.Initialize first.");
     if (System.Threading.Thread.CurrentThread.ManagedThreadId != unityThread)
       throw new InvalidOperationException(
           "Call Cluefolk on the Unity main thread.");
@@ -492,8 +571,8 @@ public static class Cluefolk {
   private static extern void NativeSetPlayerId(string playerId);
   [DllImport("__Internal", EntryPoint = "CLF_Push")]
   private static extern int NativePush(string json, int opened);
-  [DllImport("__Internal", EntryPoint = "CLF_OpenConversation")]
-  private static extern void NativeOpenConversation(string id);
+  [DllImport("__Internal", EntryPoint = "CLF_OpenChat")]
+  private static extern void NativeOpenChat(string category, string message);
   [DllImport("__Internal", EntryPoint = "CLF_Close")]
   private static extern void NativeClose();
   [DllImport("__Internal", EntryPoint = "CLF_Logout")]
@@ -792,5 +871,9 @@ public sealed class Appearance {
 internal sealed class CluefolkDispatcher : MonoBehaviour {
   [UnityEngine.Scripting.Preserve]
   public void OnNativeMessage(string json) { Cluefolk.Receive(json); }
+#if !(UNITY_IOS || UNITY_ANDROID) || UNITY_EDITOR
+  // No native SDK reports ready here.
+  private void Start() { Cluefolk.ReportStubReady(); }
+#endif
 }
 }

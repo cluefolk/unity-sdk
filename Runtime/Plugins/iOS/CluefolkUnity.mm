@@ -36,9 +36,6 @@ static void Send(NSString *type, NSString *requestId, NSString *error,
   Send(@"unreadChanged", nil, nil,
        [NSString stringWithFormat:@"{\"count\":%ld}", (long)count]);
 }
-- (void)onCluefolkIdentityTokenRequired:(NSString *)requestId {
-  Send(@"identityTokenRequired", requestId, nil, nil);
-}
 - (void)onCluefolkConversationCreated:(NSString *)conversationId {
   NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"conversationId" : conversationId} options:0 error:nil];
   Send(@"conversationCreated", nil, nil, [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
@@ -79,9 +76,18 @@ extern "C" void CLF_Initialize(const char *project, const char *api,
       Send(@"error", nil, @"INITIALIZATION_FAILED", nil);
   });
 }
+// Answers provider requests still waiting for C# with an error, so the SDK
+// never waits on a request whose answer would be dropped.
+static void FailIdentityRequests(void) {
+  NSArray<void (^)(NSString *, NSError *)> *pending = providers.allValues;
+  [providers removeAllObjects];
+  for (void (^completion)(NSString *, NSError *) in pending)
+    completion(nil, [NSError errorWithDomain:@"Cluefolk" code:1 userInfo:nil]);
+}
 // Registered only when C# sets a provider: without one the SDK starts anonymously.
 extern "C" void CLF_SetIdentityProvider(int enabled) {
   dispatch_async(dispatch_get_main_queue(), ^{
+    FailIdentityRequests();
     if (!enabled) {
       [[CLFCluefolk shared] setIdentityTokenProvider:nil];
       return;
@@ -110,14 +116,12 @@ extern "C" void CLF_Identity(const char *requestId, const char *token,
   dispatch_async(dispatch_get_main_queue(), ^{
     void (^completion)(NSString *, NSError *) = providers[r];
     [providers removeObjectForKey:r];
+    // A request already failed by a provider change or logout is ignored.
     if (completion)
       completion(t, e.length ? [NSError errorWithDomain:@"Cluefolk"
                                                    code:1
                                                userInfo:nil]
                              : nil);
-    else
-      // Requests raised through onCluefolkIdentityTokenRequired (no provider).
-      [[CLFCluefolk shared] completeIdentityToken:r token:t error:e];
   });
 }
 extern "C" void CLF_Open(void) {
@@ -144,9 +148,14 @@ extern "C" int CLF_Push(const char *json, int opened) {
   });
   return 1;
 }
-extern "C" void CLF_OpenConversation(const char *id) {
-  NSString *value = Text(id);
-  dispatch_async(dispatch_get_main_queue(), ^{ [[CLFCluefolk shared] openConversation:value from:UnityGetGLViewController()]; });
+// An empty category or message means none.
+extern "C" void CLF_OpenChat(const char *category, const char *message) {
+  NSString *c = Text(category), *m = Text(message);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [[CLFCluefolk shared] openChatWithCategory:(c.length ? c : nil)
+                                       message:(m.length ? m : nil)
+                                          from:UnityGetGLViewController()];
+  });
 }
 extern "C" void CLF_Close(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
@@ -155,7 +164,7 @@ extern "C" void CLF_Close(void) {
 }
 extern "C" void CLF_Logout(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    [providers removeAllObjects];
+    FailIdentityRequests();
     [[CLFCluefolk shared] logout];
   });
 }

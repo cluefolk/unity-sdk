@@ -479,18 +479,32 @@ SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, strong) CLFCluefolk 
 + (CLFCluefolk * _Nonnull)shared SWIFT_WARN_UNUSED_RESULT;
 @property (nonatomic, weak) id <CLFEventListener> _Nullable eventListener;
 @property (nonatomic, readonly) BOOL isReady;
+/// Returns at once and reads the saved session in the background; <code>isReady</code> and
+/// <code>onCluefolkReady()</code> follow. Throws <code>CluefolkError.invalidConfiguration</code> for an empty
+/// project ID, an API URL that is not plain HTTPS, or a second call before <code>shutdown()</code>.
 - (BOOL)initialize:(CLFOptions * _Nonnull)options error:(NSError * _Nullable * _Nullable)error;
-/// Optional: without a provider support starts anonymously; nil removes it.
+/// Optional: lets the SDK ask your game for an identity token. <code>open</code>/<code>openChat</code> ask it once
+/// whenever the player is anonymous (or has no session yet) and switch to a verified session
+/// when it answers with a token. Without a token (an error, nil, or no answer within 15
+/// seconds) support continues anonymously and the listener receives <code>IDENTITY_UNAVAILABLE</code>.
+/// Without a provider support is anonymous until <code>loginWithIdentity</code>. nil removes it.
 - (void)setIdentityTokenProvider:(void (^ _Nullable)(void (^ _Nonnull)(NSString * _Nullable, NSError * _Nullable)))provider;
 /// Releases callbacks and transient state while preserving the Keychain session.
 - (void)shutdown;
-/// Answers identityTokenRequired. The SDK owns cancellation, timeout and account checks.
-- (void)completeIdentityToken:(NSString * _Nonnull)requestId token:(NSString * _Nonnull)token error:(NSString * _Nonnull)error;
-/// Signs in with an identity JWT; this device’s anonymous history moves to the account.
+/// Signs the player in with an identity token from your game backend. The SDK creates the
+/// verified session first and switches to it only when it is ready: on failure the current
+/// session stays as it was. When the current session is already verified for the token’s
+/// <code>sub</code>, it completes at once without a request; a repeated call while one for the same
+/// <code>sub</code> is running completes with it. This device’s anonymous history moves to the account.
 - (void)loginWithIdentity:(NSString * _Nonnull)jwt completion:(void (^ _Nonnull)(NSError * _Nullable))completion;
+/// Opens the support home screen. Objective-C: <code>openFrom:</code>.
 - (void)openFrom:(UIViewController * _Nonnull)controller;
-/// An empty id opens the player’s current chat.
-- (void)openConversation:(NSString * _Nonnull)conversationId from:(UIViewController * _Nonnull)controller;
+/// Opens the player’s chat: the active conversation, or a new message when there is none.
+/// <code>category</code> (a category key of your project, such as “purchase”) preselects the category
+/// of a new conversation and is ignored while one is active; <code>message</code> (at most 2,000
+/// characters) prefills an empty message box. Invalid values report <code>INVALID_ARGUMENT</code>.
+/// Objective-C: <code>openChatWithCategory:message:from:</code>.
+- (void)openChatWithCategory:(NSString * _Nullable)category message:(NSString * _Nullable)message from:(UIViewController * _Nonnull)controller;
 - (void)close;
 - (void)setLanguage:(NSString * _Nonnull)value;
 /// The game’s own player ID. Staff see it as unverified on an anonymous player; verified
@@ -503,11 +517,16 @@ SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, strong) CLFCluefolk 
 /// The theme shipped with the build, made by <code>AppearanceBuilder</code>; nil restores the default.
 /// Applies on the next open, including how support turns. Kept until <code>shutdown()</code>.
 - (void)setAppearance:(CLFAppearance * _Nullable)appearance;
+/// Sent with the next new conversation; at most 16 KB of JSON. Throws <code>notReady</code> or <code>invalidArgument</code>.
 - (BOOL)setConversationContext:(NSDictionary<NSString *, id> * _Nonnull)values error:(NSError * _Nullable * _Nullable)error;
+/// At most 64 keys and 15,000 bytes of JSON. Throws <code>notReady</code> or <code>invalidArgument</code>.
 - (BOOL)setAttributes:(NSDictionary<NSString *, id> * _Nonnull)values error:(NSError * _Nullable * _Nullable)error;
+/// Throws <code>notReady</code> or <code>invalidArgument</code> (more than 64 keys pending).
 - (BOOL)unsetAttributes:(NSArray<NSString *> * _Nonnull)keys error:(NSError * _Nullable * _Nullable)error;
+/// The player’s unread replies; on failure 0 and a <code>CluefolkError</code> or <code>URLError</code>.
 - (void)getUnreadCount:(void (^ _Nonnull)(NSInteger, NSError * _Nullable))completion;
-/// Ends the session and forgets the account. The install secret stays, so the next
+/// Ends the session and forgets the account, with its drafts and image copies on this
+/// device; other accounts’ local data stays. The install secret stays too, so the next
 /// anonymous session continues this device’s history.
 - (void)logout;
 - (nonnull instancetype)init OBJC_DESIGNATED_INITIALIZER;
@@ -519,7 +538,6 @@ SWIFT_PROTOCOL_NAMED("CluefolkEventListener")
 - (void)onCluefolkOpened;
 - (void)onCluefolkClosed;
 - (void)onCluefolkUnreadChanged:(NSInteger)count;
-- (void)onCluefolkIdentityTokenRequired:(NSString * _Nonnull)requestId;
 - (void)onCluefolkConversationCreated:(NSString * _Nonnull)conversationId;
 - (void)onCluefolkConversationStatusChanged:(NSString * _Nonnull)conversationId status:(NSString * _Nonnull)status;
 - (void)onCluefolkMessageSent:(NSString * _Nonnull)conversationId messageId:(NSString * _Nonnull)messageId;

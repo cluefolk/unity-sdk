@@ -92,12 +92,31 @@ extension Cluefolk::AppearanceError : Foundation::LocalizedError {
   @objc public init(projectId: Swift::String, apiURL: Foundation::URL, logoImageName: Swift::String?)
   @objc deinit
 }
+public enum CluefolkError : Swift::Error, Swift::Equatable, Foundation::CustomNSError {
+  case invalidConfiguration
+  case invalidArgument
+  case notReady
+  case identityRequired
+  case requestFailed(Swift::Int)
+  case invalidResponse
+  case storageUnavailable
+  case accountChanged
+  public static var errorDomain: Swift::String {
+    get
+  }
+  public var errorCode: Swift::Int {
+    get
+  }
+  public var errorUserInfo: [Swift::String : Any] {
+    get
+  }
+  public static func == (a: Cluefolk::CluefolkError, b: Cluefolk::CluefolkError) -> Swift::Bool
+}
 @_Concurrency::MainActor @objc(CLFEventListener) public protocol CluefolkEventListener {
   @objc @_Concurrency::MainActor func onCluefolkReady()
   @objc @_Concurrency::MainActor func onCluefolkOpened()
   @objc @_Concurrency::MainActor func onCluefolkClosed()
   @objc @_Concurrency::MainActor func onCluefolkUnreadChanged(_ count: Swift::Int)
-  @objc @_Concurrency::MainActor func onCluefolkIdentityTokenRequired(_ requestId: Swift::String)
   @objc @_Concurrency::MainActor func onCluefolkConversationCreated(_ conversationId: Swift::String)
   @objc @_Concurrency::MainActor func onCluefolkConversationStatusChanged(_ conversationId: Swift::String, status: Swift::String)
   @objc @_Concurrency::MainActor func onCluefolkMessageSent(_ conversationId: Swift::String, messageId: Swift::String)
@@ -116,10 +135,9 @@ extension Cluefolk::AppearanceError : Foundation::LocalizedError {
   @objc @_Concurrency::MainActor final public func initialize(_ options: Cluefolk::CluefolkOptions) throws
   @objc @_Concurrency::MainActor final public func setIdentityTokenProvider(_ provider: ((@escaping (Swift::String?, Foundation::NSError?) -> Swift::Void) -> Swift::Void)?)
   @objc @_Concurrency::MainActor final public func shutdown()
-  @objc @_Concurrency::MainActor final public func completeIdentityToken(_ requestId: Swift::String, token: Swift::String, error: Swift::String)
   @objc @_Concurrency::MainActor final public func loginWithIdentity(_ jwt: Swift::String, completion: @escaping (Foundation::NSError?) -> Swift::Void)
   @objc @_Concurrency::MainActor final public func open(from controller: UIKit::UIViewController)
-  @objc @_Concurrency::MainActor final public func openConversation(_ conversationId: Swift::String, from controller: UIKit::UIViewController)
+  @objc @_Concurrency::MainActor final public func openChat(category: Swift::String? = nil, message: Swift::String? = nil, from controller: UIKit::UIViewController)
   @objc @_Concurrency::MainActor final public func close()
   @objc @_Concurrency::MainActor final public func setLanguage(_ value: Swift::String)
   @objc @_Concurrency::MainActor final public func setPlayerId(_ playerId: Swift::String?)

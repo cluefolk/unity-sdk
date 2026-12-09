@@ -20,13 +20,13 @@ The package stops the build with a clear message if the Player Settings are belo
 In Unity open **Window → Package Manager**, press **+ → Add package from git URL…** and enter:
 
 ```
-https://github.com/cluefolk/unity-sdk.git#0.3.2
+https://github.com/cluefolk/unity-sdk.git#0.4.0
 ```
 
 Or add it to `Packages/manifest.json`:
 
 ```json
-"com.cluefolk.sdk": "https://github.com/cluefolk/unity-sdk.git#0.3.2"
+"com.cluefolk.sdk": "https://github.com/cluefolk/unity-sdk.git#0.4.0"
 ```
 
 What happens in player builds:
@@ -46,11 +46,16 @@ Cluefolk.Initialize(new CluefolkOptions { ProjectId = "YOUR_PROJECT_ID" });
 `Initialize` loads saved credentials in the background. When it is done, `Cluefolk.IsReady` is `true` and `Event` reports `ready`. Then a support button opens the chat:
 
 ```csharp
-Cluefolk.Open();             // The support home screen.
-Cluefolk.OpenConversation(); // Straight to the player's current chat.
+Cluefolk.Open();     // The support home screen.
+Cluefolk.OpenChat(); // Straight to the player's chat: the active conversation, or a new message.
+
+// Optional: preselect a category for a new conversation and prefill the message.
+Cluefolk.OpenChat(category: "payments", message: "My purchase did not arrive.");
 ```
 
-Call the API from the Unity main thread. In the Editor and on desktop the support screen does not open; build to a device or simulator.
+`category` is a conversation category key of your project; it is ignored while the player has an active conversation. `message` (up to 2000 characters) fills the message field only when it is empty.
+
+Call the API from the Unity main thread. Support runs in Android and iOS players. In the Editor and on desktop the API does not throw: `Initialize` logs once and reports `ready`, other calls log once and do nothing, `GetUnreadCountAsync` returns 0, and the support screen does not open. Build to a device or simulator to try it.
 
 ## Players
 
@@ -69,10 +74,13 @@ Cluefolk.SetPlayerId(GameApi.UserId); // null or "" clears it.
 To link support to the game account, your game backend signs a short-lived identity token after the player signs in to the game: ES256 JWT, `typ: cluefolk-identity+jwt`, at most 5 minutes, `sub` = your player ID. Add the backend's public key in **Settings → Server connection → Players and sign-in**. Signing keys never go into the game.
 
 ```csharp
-// After the game login succeeds; the device's anonymous history moves to the account.
+// After the game login succeeds. The device's anonymous history moves to the account
+// unless SetPlayerId named another player. Calling it again for the same account does
+// nothing; if it fails, the current session stays.
 await Cluefolk.LoginWithIdentityAsync(identityToken);
 
-// Optional: let the SDK ask your backend for a fresh token when it needs a new session.
+// Optional: when support opens while the player is anonymous, the SDK asks for a token
+// once and links the account; without one it continues anonymously.
 Cluefolk.SetIdentityTokenProvider(async () => await GameApi.GetCluefolkIdentityAsync());
 
 // When the player signs out or switches accounts:
@@ -104,22 +112,22 @@ Notifications about support replies go through your game server and your existin
 
 ```csharp
 Cluefolk.HandlePush(data);               // A notification arrived: updates the unread count.
-Cluefolk.HandlePush(data, opened: true); // The player tapped it: opens the conversation.
+Cluefolk.HandlePush(data, opened: true); // The player tapped it: opens the chat.
 ```
 
 `HandlePush` returns `false` for notifications that are not from Cluefolk. See [Push notifications](https://cluefolk.com/guide/en/#push) for the server side.
 
 ## Events
 
-`Cluefolk.Event` reports `(type, JSON payload)`: `ready`, `opened`, `closed`, `unreadChanged` (`{"count":N}`), `conversationCreated`, `conversationStatusChanged`, `messageSent` and `error` (`{"code":"..."}`).
+`Cluefolk.Event` reports `(type, JSON payload)`: `ready`, `opened`, `closed`, `unreadChanged` (`{"count":N}`), `conversationCreated`, `conversationStatusChanged` (`status` is `new`, `active`, `awaiting_confirmation` or `resolved`), `messageSent` and `error` (`{"code":"..."}`).
 
 ## Using your own Gradle or Xcode setup
 
-- If the Gradle project cannot reach Maven Central, add a mirror to your custom settings template; the package adds `implementation 'com.cluefolk:android-sdk:0.3.2'` to `unityLibrary`.
+- If the Gradle project cannot reach Maven Central, add a mirror to your custom settings template; the package adds `implementation 'com.cluefolk:android-sdk:0.4.0'` to `unityLibrary`.
 - The iOS framework lives in the package's `Native~` folder and is copied into each Xcode build under `Frameworks/com.cluefolk.sdk`.
 
 ## More
 
 - [Cluefolk guide: integrating the game client](https://cluefolk.com/guide/en/#unity)
-- [Game server contract](https://cluefolk.com/game-integration.md)
+- [Game server contract](https://cluefolk.com/guide/en/#server-integration)
 - [Changelog](CHANGELOG.md) · [License: MIT](LICENSE.md)

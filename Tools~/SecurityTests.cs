@@ -11,6 +11,7 @@
 #endif
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -250,12 +251,69 @@ internal static class SecurityTests {
     }
   }
 
+#if !(UNITY_IOS || UNITY_ANDROID) || UNITY_EDITOR
+  // The Editor and desktop stub: no native SDK, no exceptions for it, the
+  // same argument and call-order checks as on a device.
+  private static void Stub() {
+    int ready = 0;
+    Cluefolk.Event += (type, payload) => {
+      if (type == "ready" && payload == "{}")
+        ready++;
+    };
+    Cluefolk.Initialize(new CluefolkOptions { ProjectId = "project" });
+    Check(UnityEngine.Debug.Messages.Count == 1, "Initialize logs once");
+    Check(!Cluefolk.IsReady && ready == 0,
+          "stub ready arrives after Initialize returns");
+    Throws<InvalidOperationException>(() => Cluefolk.Open(),
+                                      "Open before ready");
+    Cluefolk.ReportStubReady();
+    Cluefolk.ReportStubReady();
+    Check(Cluefolk.IsReady && ready == 1, "stub reports ready once");
+    Cluefolk.Open();
+    Cluefolk.Open();
+    Cluefolk.OpenChat();
+    Cluefolk.OpenChat("payments_2", new string('a', 2000));
+    Cluefolk.OpenChat("", "");
+    Check(UnityEngine.Debug.Messages.Count == 3, "each stub call logs once");
+    Throws<ArgumentException>(() => Cluefolk.OpenChat("Payments"),
+                              "OpenChat category key");
+    Throws<ArgumentException>(
+        () => Cluefolk.OpenChat(message: new string('a', 2001)),
+        "OpenChat message length");
+    Check(Cluefolk.GetUnreadCountAsync().GetAwaiter().GetResult() == 0,
+          "stub unread count");
+    Cluefolk.LoginWithIdentityAsync("token").GetAwaiter().GetResult();
+    Check(!Cluefolk.HandlePush(new Dictionary<string, string> {
+      ["origin"] = "cluefolk"
+    }, opened: true), "stub push is not handled");
+    Cluefolk.SetIdentityTokenProvider(() => Task.FromResult("token"));
+    Cluefolk.SetIdentityTokenProvider(null);
+    Cluefolk.SetLanguage("en");
+    Cluefolk.SetPlayerId("player");
+    Cluefolk.SetAttributes(new Dictionary<string, object> { ["level"] = 3 });
+    Cluefolk.UnsetAttributes(new[] { "level" });
+    Cluefolk.SetConversationContext(new Dictionary<string, object>());
+    Cluefolk.SetAppearance(null);
+    Cluefolk.Close();
+    Cluefolk.Logout();
+    Throws<InvalidOperationException>(
+        () => Cluefolk.Initialize(new CluefolkOptions { ProjectId = "project" }),
+        "second Initialize");
+  }
+#endif
+
   private static async Task<int> Main(string[] arguments) {
+#if !(UNITY_IOS || UNITY_ANDROID) || UNITY_EDITOR
+    Stub();
+#endif
     Appearance();
     Gradle();
     Integrity();
-    if (arguments.Length == 3)
+    if (arguments.Length == 3) {
+      Check(Cluefolk.Version == arguments[2],
+            "Cluefolk.Version, the Android SDK dependency, matches package.json");
       ArtifactIntegrity.Verify(arguments[0], arguments[1], arguments[2]);
+    }
     await Identity();
     Console.WriteLine("Security validation: " + checks + " checks passed");
     return 0;
@@ -286,6 +344,16 @@ public sealed class AndroidJavaClass : IDisposable {
 }
 public static class JsonUtility {
   public static T FromJson<T>(string json) { return default(T); }
+}
+public static class Debug {
+  public static readonly System.Collections.Generic.List<string> Messages =
+      new System.Collections.Generic.List<string>();
+  public static void Log(object message) { Messages.Add(message.ToString()); }
+}
+public enum RuntimeInitializeLoadType { SubsystemRegistration }
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class RuntimeInitializeOnLoadMethodAttribute : Attribute {
+  public RuntimeInitializeOnLoadMethodAttribute(RuntimeInitializeLoadType type) {}
 }
 }
 namespace UnityEngine.Scripting {

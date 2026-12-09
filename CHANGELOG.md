@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0 — 2026-12-09
+
+- `OpenChat(category, message)` replaces `OpenConversation`: it opens the player's chat, optionally preselecting a category for a new conversation and prefilling an empty message field. `Open()` still opens the home screen.
+- A tapped push notification (`HandlePush(data, opened: true)`) opens the chat.
+- In the Editor and on desktop players the API no longer throws: `Initialize` logs once and reports `ready`, other calls log once and do nothing, and `GetUnreadCountAsync` returns 0. The runtime assembly is now included on every platform.
+- The identity provider is asked for a token once when support opens while the player is anonymous; without a provider nothing waits for a token.
+- `conversationStatusChanged` reports `new`, `active`, `awaiting_confirmation` or `resolved`.
+- Uses Android SDK 0.4.0 and the iOS SDK 0.4.0 framework (bridge protocol 3).
+
 ## 0.3.2 — 2026-11-03
 
 - Use Android SDK 0.3.2 and the iOS SDK 0.3.2 framework, including bounded image handling, strict bridge validation and the iOS privacy manifest.

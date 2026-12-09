@@ -96,10 +96,15 @@ internal static class AppearanceValidation {
     Limited(label, MaxTopicLabelLength, prefix + " label", nameof(label));
   }
 
+  // Conversation category keys, also used by Cluefolk.OpenChat.
+  internal static bool IsCategoryKey(string value) {
+    return value != null && CategoryKey.IsMatch(value);
+  }
+
   private static void TopicCategory(string category, string prefix) {
     if (category == null)
       throw new ArgumentNullException(nameof(category));
-    if (!CategoryKey.IsMatch(category))
+    if (!IsCategoryKey(category))
       throw new ArgumentException(prefix + " category must be a category key.",
                                   nameof(category));
   }
