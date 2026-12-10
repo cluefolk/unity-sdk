@@ -10,8 +10,16 @@ static NSMutableDictionary<NSString *, void (^)(NSString *, NSError *)>
 static NSString *Text(const char *value) {
   return value ? [NSString stringWithUTF8String:value] : @"";
 }
+static NSString *ErrorCode(NSError *error, NSString *fallback) {
+  if (!error) return nil;
+  if ([error.domain isEqualToString:NSURLErrorDomain]) return @"NETWORK_UNAVAILABLE";
+  id code = error.userInfo[@"code"];
+  return [code isKindOfClass:[NSString class]] ? code : fallback;
+}
 static void Send(NSString *type, NSString *requestId, NSString *error,
-                 NSString *payload) {
+                 NSString *payload, NSString *target = nil) {
+  NSString *destination = target ?: receiver;
+  if (!destination.length) return;
   NSDictionary *message = @{
     @"type" : type,
     @"requestId" : requestId ?: @"",
@@ -23,7 +31,13 @@ static void Send(NSString *type, NSString *requestId, NSString *error,
                                                    error:nil];
   NSString *json = [[NSString alloc] initWithData:data
                                          encoding:NSUTF8StringEncoding];
-  UnitySendMessage(receiver.UTF8String, "OnNativeMessage", json.UTF8String);
+  UnitySendMessage(destination.UTF8String, "OnNativeMessage", json.UTF8String);
+}
+
+static UIViewController *GameController(void) {
+  UIViewController *controller = UnityGetGLViewController();
+  if (!controller) Send(@"error", nil, @"NO_PRESENTING_CONTROLLER", nil);
+  return controller;
 }
 @interface CLFUnityEventListener : NSObject <CLFEventListener>
 @end
@@ -49,31 +63,29 @@ static void Send(NSString *type, NSString *requestId, NSString *error,
   Send(@"messageSent", nil, nil, [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
 }
 - (void)onCluefolkError:(NSString *)code {
-  NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"code" : code}
-                                                 options:0
-                                                   error:nil];
-  Send(@"error", nil, nil,
-       [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]);
+  Send(@"error", nil, code, nil);
 }
 @end
 
 extern "C" void CLF_Initialize(const char *project, const char *api,
                                const char *logo, const char *gameObject) {
   NSString *p = Text(project), *a = Text(api), *l = Text(logo);
-  receiver = Text(gameObject);
+  NSString *target = Text(gameObject);
   dispatch_async(dispatch_get_main_queue(), ^{
-    providers = [NSMutableDictionary dictionary];
     CLFCluefolk *sdk = [CLFCluefolk shared];
+    NSURL *url = a.length ? [NSURL URLWithString:a] : nil;
+    if (!url || ![sdk initialize:[[CLFOptions alloc]
+                                    initWithProjectId:p
+                                               apiURL:url
+                                        logoImageName:(l.length ? l : nil)]
+                            error:nil]) {
+      Send(@"error", nil, @"INITIALIZATION_FAILED", nil, target);
+      return;
+    }
+    receiver = target;
+    providers = [NSMutableDictionary dictionary];
     eventListener = [[CLFUnityEventListener alloc] init];
     sdk.eventListener = eventListener;
-    NSError *error = nil;
-    [sdk initialize:[[CLFOptions alloc]
-                        initWithProjectId:p
-                                   apiURL:[NSURL URLWithString:a]
-                            logoImageName:(l.length ? l : nil)]
-              error:&error];
-    if (error)
-      Send(@"error", nil, @"INITIALIZATION_FAILED", nil);
   });
 }
 // Answers provider requests still waiting for C# with an error, so the SDK
@@ -105,8 +117,7 @@ extern "C" void CLF_Login(const char *token, const char *requestId) {
     [[CLFCluefolk shared]
         loginWithIdentity:t
                completion:^(NSError *error) {
-                 Send(@"completion", r, error ? @"IDENTITY_LOGIN_FAILED" : nil,
-                      nil);
+                 Send(@"completion", r, ErrorCode(error, @"IDENTITY_LOGIN_FAILED"), nil);
                }];
   });
 }
@@ -126,7 +137,8 @@ extern "C" void CLF_Identity(const char *requestId, const char *token,
 }
 extern "C" void CLF_Open(void) {
   dispatch_async(dispatch_get_main_queue(), ^{
-    [[CLFCluefolk shared] openFrom:UnityGetGLViewController()];
+    if (UIViewController *controller = GameController())
+      [[CLFCluefolk shared] openFrom:controller];
   });
 }
 extern "C" void CLF_Language(const char *language) {
@@ -143,8 +155,14 @@ extern "C" int CLF_Push(const char *json, int opened) {
   id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   if (![value isKindOfClass:[NSDictionary class]] || ![value[@"origin"] isEqual:@"cluefolk"]) return 0;
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (opened) [[CLFCluefolk shared] openFromPush:value from:UnityGetGLViewController()];
-    else [[CLFCluefolk shared] handlePush:value];
+    CLFCluefolk *sdk = [CLFCluefolk shared];
+    if (opened) {
+      if (UIViewController *controller = GameController()) {
+        [sdk openFromPush:value from:controller];
+        return;
+      }
+    }
+    [sdk handlePush:value];
   });
   return 1;
 }
@@ -152,9 +170,10 @@ extern "C" int CLF_Push(const char *json, int opened) {
 extern "C" void CLF_OpenChat(const char *category, const char *message) {
   NSString *c = Text(category), *m = Text(message);
   dispatch_async(dispatch_get_main_queue(), ^{
-    [[CLFCluefolk shared] openChatWithCategory:(c.length ? c : nil)
+    if (UIViewController *controller = GameController())
+      [[CLFCluefolk shared] openChatWithCategory:(c.length ? c : nil)
                                        message:(m.length ? m : nil)
-                                          from:UnityGetGLViewController()];
+                                          from:controller];
   });
 }
 extern "C" void CLF_Close(void) {
@@ -172,13 +191,18 @@ static void Values(const char *json, BOOL attributes) {
   NSData *data = [Text(json) dataUsingEncoding:NSUTF8StringEncoding];
   id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
   dispatch_async(dispatch_get_main_queue(), ^{
+    NSString *code = attributes ? @"INVALID_ATTRIBUTES" : @"INVALID_CONTEXT";
+    if (![value isKindOfClass:[NSDictionary class]]) {
+      Send(@"error", nil, code, nil);
+      return;
+    }
     NSError *error = nil;
     if (attributes)
       [[CLFCluefolk shared] setAttributes:value error:&error];
     else
       [[CLFCluefolk shared] setConversationContext:value error:&error];
     if (error)
-      Send(@"error", nil, @"INVALID_CONTEXT", nil);
+      Send(@"error", nil, code, nil);
   });
 }
 // baseJson: the theme file (Settings → Widget → Download for build), empty for the default
@@ -223,7 +247,7 @@ extern "C" void CLF_Unread(const char *requestId) {
   NSString *r = Text(requestId);
   dispatch_async(dispatch_get_main_queue(), ^{
     [[CLFCluefolk shared] getUnreadCount:^(NSInteger count, NSError *error) {
-      Send(@"completion", r, error ? @"UNREAD_FAILED" : nil,
+      Send(@"completion", r, ErrorCode(error, @"UNREAD_FAILED"),
            [NSString stringWithFormat:@"{\"count\":%ld}", (long)count]);
     }];
   });

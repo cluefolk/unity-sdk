@@ -302,9 +302,83 @@ internal static class SecurityTests {
   }
 #endif
 
+#if UNITY_ANDROID && !UNITY_EDITOR
+  private static void AndroidRequests() {
+    var logins = new Queue<string>();
+    var unreadRequests = new Queue<string>();
+    var receivers = new HashSet<string>();
+    bool throwOnInitialize = true;
+    UnityEngine.AndroidJavaClass.Invoked = (method, arguments) => {
+      if (method == "initialize") {
+        receivers.Add((string)arguments[3]);
+        if (throwOnInitialize)
+          throw new InvalidOperationException("The native bridge is unavailable");
+      }
+      if (method == "login")
+        logins.Enqueue((string)arguments[1]);
+      if (method == "unread")
+        unreadRequests.Enqueue((string)arguments[0]);
+    };
+    var options = new CluefolkOptions { ProjectId = "project" };
+    Throws<InvalidOperationException>(() => Cluefolk.Initialize(options),
+                                      "native startup throws to the caller");
+    throwOnInitialize = false;
+    Cluefolk.Initialize(options);
+    var failedDispatcher = UnityEngine.GameObject.LastCreated.Component as CluefolkDispatcher;
+    Action<string, string> retry = (type, payload) => {
+      if (type == "error" && payload.Contains("INITIALIZATION_FAILED"))
+        Cluefolk.Initialize(options);
+    };
+    Cluefolk.Event += retry;
+    failedDispatcher.OnNativeMessage("{\"type\":\"error\",\"requestId\":\"\",\"error\":\"INITIALIZATION_FAILED\",\"payload\":\"{}\"}");
+    Cluefolk.Event -= retry;
+    Check(receivers.Count == 3, "startup failures allow a retry with a new receiver");
+    var ready = "{\"type\":\"ready\",\"requestId\":\"\",\"error\":\"\",\"payload\":\"{}\"}";
+    failedDispatcher.OnNativeMessage(ready);
+    Check(!Cluefolk.IsReady, "the failed dispatcher cannot mark its replacement ready");
+    var dispatcher = UnityEngine.GameObject.LastCreated.Component as CluefolkDispatcher;
+    dispatcher.OnNativeMessage(ready);
+    Check(Cluefolk.IsReady, "the retried SDK becomes ready");
+
+    Task first = Cluefolk.LoginWithIdentityAsync("same-token");
+    Task<int> unread = Cluefolk.GetUnreadCountAsync();
+    Task duplicate = Cluefolk.LoginWithIdentityAsync("same-token");
+    string firstId = logins.Dequeue();
+    Complete(logins.Dequeue());
+    duplicate.GetAwaiter().GetResult();
+    Complete(firstId);
+    first.GetAwaiter().GetResult();
+    Complete(unreadRequests.Dequeue(), payload: "{\"count\":7}");
+    Check(unread.GetAwaiter().GetResult() == 7,
+          "both sign-ins and the independent unread call receive native results");
+
+    Task rejected = Cluefolk.LoginWithIdentityAsync("rejected");
+    Complete(logins.Dequeue(), "HTTP_401");
+    try {
+      rejected.GetAwaiter().GetResult();
+    } catch (CluefolkException error) {
+      Check(error.Code == "HTTP_401", "request errors expose the native code");
+      return;
+    }
+    throw new Exception("Expected an SDK exception for a rejected login");
+  }
+
+  private static void Complete(string id, string error = "", string payload = "{}") {
+    var message = new StringBuilder("{\"type\":\"completion\",\"requestId\":");
+    Cluefolk.Quote(message, id);
+    message.Append(",\"error\":");
+    Cluefolk.Quote(message, error);
+    message.Append(",\"payload\":");
+    Cluefolk.Quote(message, payload);
+    Cluefolk.Receive(message.Append('}').ToString());
+  }
+#endif
+
   private static async Task<int> Main(string[] arguments) {
 #if !(UNITY_IOS || UNITY_ANDROID) || UNITY_EDITOR
     Stub();
+#elif UNITY_ANDROID
+    AndroidRequests();
 #endif
     Appearance();
     Gradle();
@@ -329,21 +403,44 @@ public class Object {
   public static void Destroy(Object value) {}
 }
 public class GameObject : Object {
+  public static GameObject LastCreated { get; private set; }
+  public MonoBehaviour Component { get; private set; }
   public string name;
-  public GameObject(string value) { name = value; }
-  public T AddComponent<T>() { return default(T); }
+  public GameObject(string value) {
+    name = value;
+    LastCreated = this;
+  }
+  public T AddComponent<T>() where T : MonoBehaviour {
+    var component = (T)Activator.CreateInstance(typeof(T), nonPublic: true);
+    component.gameObject = this;
+    Component = component;
+    return component;
+  }
 }
-public class MonoBehaviour : Object {}
+public class MonoBehaviour : Object {
+  public GameObject gameObject { get; internal set; }
+}
 public sealed class AndroidJavaClass : IDisposable {
   public AndroidJavaClass(string name) {}
-  public void CallStatic(string method, params object[] arguments) {}
+  public static Action<string, object[]> Invoked { get; set; }
+  public void CallStatic(string method, params object[] arguments) {
+    Invoked?.Invoke(method, arguments);
+  }
   public T CallStatic<T>(string method, params object[] arguments) {
     return default(T);
   }
   public void Dispose() {}
 }
 public static class JsonUtility {
+#if UNITY_ANDROID && !UNITY_EDITOR
+  public static T FromJson<T>(string json) {
+    var serializer = new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(T));
+    using var input = new MemoryStream(Encoding.UTF8.GetBytes(json));
+    return (T)serializer.ReadObject(input);
+  }
+#else
   public static T FromJson<T>(string json) { return default(T); }
+#endif
 }
 public static class Debug {
   public static readonly System.Collections.Generic.List<string> Messages =

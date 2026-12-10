@@ -20,13 +20,13 @@ The package stops the build with a clear message if the Player Settings are belo
 In Unity open **Window → Package Manager**, press **+ → Add package from git URL…** and enter:
 
 ```
-https://github.com/cluefolk/unity-sdk.git#0.4.0
+https://github.com/cluefolk/unity-sdk.git#0.4.1
 ```
 
 Or add it to `Packages/manifest.json`:
 
 ```json
-"com.cluefolk.sdk": "https://github.com/cluefolk/unity-sdk.git#0.4.0"
+"com.cluefolk.sdk": "https://github.com/cluefolk/unity-sdk.git#0.4.1"
 ```
 
 What happens in player builds:
@@ -52,6 +52,8 @@ Cluefolk.OpenChat(); // Straight to the player's chat: the active conversation, 
 // Optional: preselect a category for a new conversation and prefill the message.
 Cluefolk.OpenChat(category: "payments", message: "My purchase did not arrive.");
 ```
+
+An `INITIALIZATION_FAILED` event ends the current startup attempt. You can call `Initialize` again after the native player is available or the configuration has been corrected.
 
 `category` is a conversation category key of your project; it is ignored while the player has an active conversation. `message` (up to 2000 characters) fills the message field only when it is empty.
 
@@ -89,6 +91,8 @@ Cluefolk.Logout();
 
 Do not fail the game login because of a support error. If your backend cannot provide a token, support still opens anonymously and `Event` reports `error` with `IDENTITY_UNAVAILABLE`.
 
+`LoginWithIdentityAsync` waits for the native SDK to finish switching accounts. `Logout` cancels a pending sign-in.
+
 ## Context for the support team
 
 ```csharp
@@ -121,9 +125,11 @@ Cluefolk.HandlePush(data, opened: true); // The player tapped it: opens the chat
 
 `Cluefolk.Event` reports `(type, JSON payload)`: `ready`, `opened`, `closed`, `unreadChanged` (`{"count":N}`), `conversationCreated`, `conversationStatusChanged` (`status` is `new`, `active`, `awaiting_confirmation` or `resolved`), `messageSent` and `error` (`{"code":"..."}`).
 
+When an asynchronous call fails in the native SDK, catch `CluefolkException` and read its `Code`.
+
 ## Using your own Gradle or Xcode setup
 
-- If the Gradle project cannot reach Maven Central, add a mirror to your custom settings template; the package adds `implementation 'com.cluefolk:android-sdk:0.4.0'` to `unityLibrary`.
+- If the Gradle project cannot reach Maven Central, add a mirror to your custom settings template; the package adds `implementation 'com.cluefolk:android-sdk:0.4.1'` to `unityLibrary`.
 - The iOS framework lives in the package's `Native~` folder and is copied into each Xcode build under `Frameworks/com.cluefolk.sdk`.
 
 ## More

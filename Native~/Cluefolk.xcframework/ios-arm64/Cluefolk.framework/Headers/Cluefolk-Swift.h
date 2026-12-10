@@ -475,6 +475,8 @@ SWIFT_CLASS_NAMED("Cluefolk")
 /// The SDK version, as tagged in the Swift package repository.
 SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, copy) NSString * _Nonnull sdkVersion;)
 + (NSString * _Nonnull)sdkVersion SWIFT_WARN_UNUSED_RESULT;
+/// The server emits at most 100 messages / 220 KB per page. This bounds one
+/// bootstrap snapshot to 12,800 messages and about 28 MB of response JSON.
 SWIFT_CLASS_PROPERTY(@property (nonatomic, class, readonly, strong) CLFCluefolk * _Nonnull shared;)
 + (CLFCluefolk * _Nonnull)shared SWIFT_WARN_UNUSED_RESULT;
 @property (nonatomic, weak) id <CLFEventListener> _Nullable eventListener;

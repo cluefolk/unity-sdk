@@ -19,6 +19,13 @@ public sealed class CluefolkOptions {
   public string LogoResource;
 }
 
+/// <summary>A failure reported by the native SDK for an asynchronous call.</summary>
+public sealed class CluefolkException : InvalidOperationException {
+  public string Code { get; }
+
+  internal CluefolkException(string code) : base(code) { Code = code; }
+}
+
 /// <summary>Support runs in Android and iOS players. In the Editor and on
 /// other platforms (desktop players included) the API does not throw for the
 /// missing native SDK: Initialize logs once and reports ready, other calls log
@@ -27,7 +34,7 @@ public sealed class CluefolkOptions {
 public static class Cluefolk {
   public const int BridgeProtocolVersion = 3;
   /// <summary>The package version; Android builds use the native SDK of the same version.</summary>
-  public const string Version = "0.4.0";
+  public const string Version = "0.4.1";
   /// <summary>Native events as (type, JSON payload): ready, opened, closed,
   /// unreadChanged, conversationCreated, conversationStatusChanged
   /// ({"conversationId":"...","status":"new|active|awaiting_confirmation|resolved"}),
@@ -38,38 +45,56 @@ public static class Cluefolk {
   private static Func<Task<string>> identityProvider;
   private static CancellationTokenSource identityCancellation =
       new CancellationTokenSource();
-  private static bool initializationStarted = false;
-  public static bool IsReady { get; private set; }
-  private static int identityGeneration;
+  private enum Initialization { Idle, Starting, Ready }
+  private static Initialization initialization;
+  private static GameObject dispatcher;
+  public static bool IsReady => initialization == Initialization.Ready;
   private static int unityThread;
 
   public static void Initialize(CluefolkOptions options) {
-    if (initializationStarted)
+    if (initialization != Initialization.Idle)
       throw new InvalidOperationException("Cluefolk is already initialized.");
     if (options == null || string.IsNullOrWhiteSpace(options.ProjectId))
       throw new ArgumentException("Project is required.");
     ValidateOrigin(options.ApiUrl);
     if (options.LogoResource != null && (options.LogoResource.Length > 128 || options.LogoResource.IndexOfAny(new[] {'/', '\\'}) >= 0))
       throw new ArgumentException("LogoResource must be a resource name.");
-    var dispatcher = new GameObject("CluefolkDispatcher");
-    UnityEngine.Object.DontDestroyOnLoad(dispatcher);
-    dispatcher.AddComponent<CluefolkDispatcher>();
+    var receiver = new GameObject("CluefolkDispatcher-" + Guid.NewGuid().ToString("N"));
+    dispatcher = receiver;
+    initialization = Initialization.Starting;
     unityThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+    try {
+      UnityEngine.Object.DontDestroyOnLoad(receiver);
+      receiver.AddComponent<CluefolkDispatcher>();
 #if UNITY_IOS && !UNITY_EDITOR
-    NativeInitialize(options.ProjectId, options.ApiUrl, options.LogoResource ?? "",
-                     dispatcher.name);
+      NativeInitialize(options.ProjectId, options.ApiUrl, options.LogoResource ?? "",
+                       receiver.name);
 #elif UNITY_ANDROID && !UNITY_EDITOR
-    Android("initialize", options.ProjectId, options.ApiUrl, options.LogoResource ?? "",
-            dispatcher.name);
+      Android("initialize", options.ProjectId, options.ApiUrl, options.LogoResource ?? "",
+              receiver.name);
 #else
-    // No native SDK: the dispatcher reports ready on its first frame, after
-    // Initialize returns, as a device does once credentials are loaded.
-    Debug.Log("Cluefolk runs in Android and iOS players. Here the API does " +
-              "nothing and the support screen does not open; build to a " +
-              "device or simulator.");
+      // The stub dispatcher reports ready on its first frame.
+      Debug.Log("Cluefolk runs in Android and iOS players. Here the API does " +
+                "nothing and the support screen does not open; build to a " +
+                "device or simulator.");
 #endif
-    initializationStarted = true;
+    } catch {
+      ResetInitialization();
+      throw;
+    }
   }
+  private static void ResetInitialization() {
+    var previous = dispatcher;
+    dispatcher = null;
+    initialization = Initialization.Idle;
+    identityProvider = null;
+    CancelIdentityRequest();
+    if (previous != null)
+      UnityEngine.Object.Destroy(previous);
+  }
+  internal static bool IsCurrentDispatcher(GameObject receiver) =>
+      dispatcher != null && dispatcher == receiver;
+
   /// <summary>Optional. Support works anonymously without a game identity.
   /// When support opens while the player is anonymous, the SDK asks the
   /// provider once for a fresh identity JWT from the game backend and links
@@ -100,7 +125,8 @@ public static class Cluefolk {
     if (string.IsNullOrWhiteSpace(identityJwt))
       throw new ArgumentException(
           "An identity JWT from game login is required.");
-    CancelPending();
+    // The native SDK owns the account switch and reports its outcome after
+    // all required requests finish.
     CancelIdentityRequest();
 #if UNITY_IOS && !UNITY_EDITOR
     await Request(id => NativeLogin(identityJwt, id));
@@ -240,9 +266,10 @@ public static class Cluefolk {
     Unsupported(nameof(SetAppearance));
 #endif
   }
-  public static void
-  SetConversationContext(Dictionary<string, object> context) {
+  public static void SetConversationContext(Dictionary<string, object> context) {
     Check();
+    if (context == null)
+      throw new ArgumentNullException(nameof(context));
     var json = Json(context);
 #if UNITY_IOS && !UNITY_EDITOR
     NativeContext(json);
@@ -255,6 +282,8 @@ public static class Cluefolk {
   }
   public static void SetAttributes(Dictionary<string, object> attributes) {
     Check();
+    if (attributes == null)
+      throw new ArgumentNullException(nameof(attributes));
     if (attributes.Count > 64)
       throw new ArgumentException("At most 64 keys per batch.");
     var json = Json(attributes);
@@ -269,8 +298,12 @@ public static class Cluefolk {
   }
   public static void UnsetAttributes(string[] keys) {
     Check();
-    if (keys == null || keys.Length > 64)
+    if (keys == null)
+      throw new ArgumentNullException(nameof(keys));
+    if (keys.Length > 64)
       throw new ArgumentException("At most 64 keys per batch.");
+    if (Array.IndexOf(keys, null) >= 0)
+      throw new ArgumentException("Attribute keys must be strings.", nameof(keys));
 #if UNITY_IOS && !UNITY_EDITOR
     NativeUnset(Json(keys));
 #elif UNITY_ANDROID && !UNITY_EDITOR
@@ -279,29 +312,35 @@ public static class Cluefolk {
     Unsupported(nameof(UnsetAttributes));
 #endif
   }
+  private const int UnreadTimeoutMilliseconds = 30_000;
+
   public static async Task<int> GetUnreadCountAsync() {
     Check();
 #if UNITY_IOS && !UNITY_EDITOR
     return JsonUtility.FromJson<Unread>(
-        await Request(id => NativeUnread(id))).count;
+        await Request(NativeUnread, timeoutMilliseconds: UnreadTimeoutMilliseconds)).count;
 #elif UNITY_ANDROID && !UNITY_EDITOR
     return JsonUtility.FromJson<Unread>(
-        await Request(id => Android("unread", id))).count;
+        await Request(id => Android("unread", id),
+                      timeoutMilliseconds: UnreadTimeoutMilliseconds)).count;
 #else
     Unsupported(nameof(GetUnreadCountAsync));
     return await Task.FromResult(0);
 #endif
   }
-  private static async Task<string> Request(Action<string> send) {
+  private static async Task<string> Request(Action<string> send, int? timeoutMilliseconds = null) {
     var id = Guid.NewGuid().ToString();
     var completion = new TaskCompletionSource<string>(
         TaskCreationOptions.RunContinuationsAsynchronously);
     Pending.Add(id, completion);
     try {
       send(id);
-      if (await Task.WhenAny(completion.Task, Task.Delay(30000)) !=
-          completion.Task)
-        throw new TimeoutException("Cluefolk request timed out.");
+      if (timeoutMilliseconds is int deadline) {
+        using var timer = new CancellationTokenSource();
+        if (await Task.WhenAny(completion.Task, Task.Delay(deadline, timer.Token)) != completion.Task)
+          throw new TimeoutException("Cluefolk request timed out.");
+        timer.Cancel();
+      }
       return await completion.Task;
     } finally {
       Pending.Remove(id);
@@ -315,13 +354,15 @@ public static class Cluefolk {
           new OperationCanceledException("The game account changed."));
   }
   internal static void Receive(string json) {
+    if (initialization == Initialization.Idle)
+      return;
     var message = JsonUtility.FromJson<Envelope>(json);
     if (message.type == "completion") {
       if (Pending.TryGetValue(message.requestId, out var pending)) {
         if (string.IsNullOrEmpty(message.error))
           pending.TrySetResult(message.payload);
         else
-          pending.TrySetException(new InvalidOperationException(message.error));
+          pending.TrySetException(new CluefolkException(message.error));
       }
       return;
     }
@@ -330,38 +371,34 @@ public static class Cluefolk {
       _ = ProvideIdentity(message.requestId);
       return;
     }
-    if (message.type == "ready")
-      IsReady = true;
+    if (message.type == "ready") {
+      if (initialization != Initialization.Starting)
+        return;
+      initialization = Initialization.Ready;
+    }
     // Plugin-side failures (invalid appearance, context...) carry the
     // code in the envelope; expose them like native SDK errors.
-    if (message.type == "error" && !string.IsNullOrEmpty(message.error))
+    if (message.type == "error" && !string.IsNullOrEmpty(message.error)) {
+      if (message.error == "INITIALIZATION_FAILED" && initialization == Initialization.Starting)
+        ResetInitialization();
       message.payload = Json(new Dictionary<string, string> { ["code"] = message.error });
+    }
     Event(message.type, message.payload);
   }
   private static async Task ProvideIdentity(string id) {
-    int expected = identityGeneration;
     CancellationToken cancellation = identityCancellation.Token;
     Func<Task<string>> provider = identityProvider;
     string token = "";
-    string error = "";
     try {
       token = await IdentityProviderRunner.Run(provider, cancellation);
-      if (string.IsNullOrWhiteSpace(token))
-        throw new InvalidOperationException();
-    } catch (OperationCanceledException) when (
-        cancellation.IsCancellationRequested || identityGeneration != expected) {
-      error = "IDENTITY_PROVIDER_FAILED";
     } catch {
-      error = "IDENTITY_PROVIDER_FAILED";
+      // The native SDK can continue without an identity token.
     }
-    if (identityGeneration != expected || cancellation.IsCancellationRequested) {
-      // Complete stale native bridge requests with no credential. The bridges
-      // use completion to evict their request callback; the native
-      // account-generation guard prevents this error from affecting a new
-      // session.
+    if (cancellation.IsCancellationRequested || string.IsNullOrWhiteSpace(token)) {
+      // Answer canceled requests too, so the bridge can release their callback.
       token = "";
-      error = "IDENTITY_PROVIDER_FAILED";
     }
+    string error = token.Length == 0 ? "IDENTITY_PROVIDER_FAILED" : "";
 #if UNITY_IOS && !UNITY_EDITOR
     NativeIdentity(id, token, error);
 #elif UNITY_ANDROID && !UNITY_EDITOR
@@ -372,7 +409,6 @@ public static class Cluefolk {
 #endif
   }
   private static void CancelIdentityRequest() {
-    identityGeneration++;
     var previous = identityCancellation;
     identityCancellation = new CancellationTokenSource();
     previous.Cancel();
@@ -387,9 +423,9 @@ public static class Cluefolk {
   }
   // Called by the dispatcher on its first frame.
   internal static void ReportStubReady() {
-    if (!initializationStarted || IsReady)
+    if (initialization != Initialization.Starting)
       return;
-    IsReady = true;
+    initialization = Initialization.Ready;
     Event("ready", "{}");
   }
 #endif
@@ -400,15 +436,12 @@ public static class Cluefolk {
   private static void ResetForPlayMode() {
     Event = delegate {};
     CancelPending();
-    CancelIdentityRequest();
-    identityProvider = null;
-    initializationStarted = false;
-    IsReady = false;
+    ResetInitialization();
     Logged.Clear();
   }
 #endif
   private static void Check(bool requireReady = true) {
-    if (!initializationStarted)
+    if (initialization == Initialization.Idle)
       throw new InvalidOperationException("Call Cluefolk.Initialize first.");
     if (System.Threading.Thread.CurrentThread.ManagedThreadId != unityThread)
       throw new InvalidOperationException(
@@ -870,10 +903,16 @@ public sealed class Appearance {
 [UnityEngine.Scripting.Preserve]
 internal sealed class CluefolkDispatcher : MonoBehaviour {
   [UnityEngine.Scripting.Preserve]
-  public void OnNativeMessage(string json) { Cluefolk.Receive(json); }
+  public void OnNativeMessage(string json) {
+    if (Cluefolk.IsCurrentDispatcher(gameObject))
+      Cluefolk.Receive(json);
+  }
 #if !(UNITY_IOS || UNITY_ANDROID) || UNITY_EDITOR
   // No native SDK reports ready here.
-  private void Start() { Cluefolk.ReportStubReady(); }
+  private void Start() {
+    if (Cluefolk.IsCurrentDispatcher(gameObject))
+      Cluefolk.ReportStubReady();
+  }
 #endif
 }
 }

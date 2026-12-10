@@ -24,6 +24,8 @@ for configuration in EDITOR ANDROID IOS; do
 done
 dotnet "$output/EDITOR/Cluefolk.SecurityTests.dll" \
   "$framework" "$manifest" "$version"
+dotnet "$output/ANDROID/Cluefolk.SecurityTests.dll" \
+  "$framework" "$manifest" "$version"
 
 # Independently exercise the Python implementation used by the release script.
 python3 Tools~/ios-framework-integrity.py verify \

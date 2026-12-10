@@ -62,7 +62,6 @@ if not dotnet.exists() or not csc.exists() or not refs or not runtimes:
 
 out = root / '.validation' / 'security-tests'
 out.mkdir(parents=True, exist_ok=True)
-assembly = out / 'SecurityTests.dll'
 sources = [
     root / 'Runtime/AppearanceValidation.cs',
     root / 'Runtime/IdentityProviderRunner.cs',
@@ -72,14 +71,12 @@ sources = [
     root / 'Tools~/SecurityTests.cs',
 ]
 command = [str(dotnet), 'exec', str(csc), '-noconfig', '-nologo',
-           '-target:exe', '-langversion:9.0', '-warnaserror+', '-nostdlib+',
-           '-out:' + str(assembly)]
+           '-target:exe', '-langversion:9.0', '-warnaserror+', '-nostdlib+']
 command += ['-r:' + str(path) for path in refs]
 command += [str(path) for path in sources]
-subprocess.run(command, check=True)
 
 runtime_version = runtimes[-1].name
-(out / 'SecurityTests.runtimeconfig.json').write_text(json.dumps({
+runtime_config = json.dumps({
     'runtimeOptions': {
         'tfm': 'net6.0',
         'framework': {
@@ -87,11 +84,15 @@ runtime_version = runtimes[-1].name
             'version': runtime_version,
         },
     },
-}))
-subprocess.run([str(dotnet), str(assembly),
-                str(root / 'Native~/Cluefolk.xcframework'),
-                str(root / 'Native~/Cluefolk.xcframework.integrity'),
-                package_version], check=True)
+})
+for platform in ('UNITY_EDITOR', 'UNITY_ANDROID'):
+    assembly = out / (platform + '.dll')
+    subprocess.run(command + ['-define:' + platform, '-out:' + str(assembly)], check=True)
+    assembly.with_suffix('.runtimeconfig.json').write_text(runtime_config)
+    subprocess.run([str(dotnet), str(assembly),
+                    str(root / 'Native~/Cluefolk.xcframework'),
+                    str(root / 'Native~/Cluefolk.xcframework.integrity'),
+                    package_version], check=True)
 
 integrity = root / 'Tools~/ios-framework-integrity.py'
 subprocess.run(['python3', str(integrity), 'verify',

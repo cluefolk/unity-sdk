@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 — 2026-12-10
+
+- Wait for the native account switch to complete before resolving identity login.
+- Allow SDK initialization to retry after a native startup failure and expose native error codes through CluefolkException.
+- Use Android SDK 0.4.1 and the iOS SDK 0.4.1 framework with the updated support widget.
+
 ## 0.4.0 — 2026-12-09
 
 - `OpenChat(category, message)` replaces `OpenConversation`: it opens the player's chat, optionally preselecting a category for a new conversation and prefilling an empty message field. `Open()` still opens the home screen.
